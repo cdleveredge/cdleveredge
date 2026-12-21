@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Promo Screen</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+  :root { --accent:#0f7b6c; --ink:#0e1b2c; --paper:#f7f5f0; }
+  * { box-sizing:border-box; margin:0; }
+  html, body { height:100%; background:var(--ink); color:var(--paper); overflow:hidden; cursor:none;
+    font-family:"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  .slide { position:absolute; inset:0; opacity:0; transition:opacity 1.2s ease; display:flex; align-items:flex-end; }
+  .slide.on { opacity:1; }
+  .bg, .fg { position:absolute; inset:0; width:100%; height:100%; }
+  .bg { object-fit:cover; filter:blur(28px) brightness(.55); transform:scale(1.15); }
+  .fg { object-fit:contain; }
+  .caption { position:relative; width:100%; padding:6vmin 7vmin 9vmin;
+    background:linear-gradient(to top, rgba(14,27,44,.92), rgba(14,27,44,0)); }
+  .caption h1 { font-size:clamp(28px, 6.2vmin, 84px); line-height:1.1; font-weight:800; max-width:20ch; }
+  .caption p { margin-top:1.4vmin; font-size:clamp(18px, 3.2vmin, 44px); line-height:1.35; max-width:36ch; }
+  .textonly { align-items:center; justify-content:center; text-align:center;
+    background:radial-gradient(120% 120% at 20% 10%, color-mix(in srgb, var(--accent) 70%, #fff 0%), var(--ink) 85%); }
+  .textonly .caption { background:none; padding:10vmin; display:flex; flex-direction:column; align-items:center; }
+  .textonly h1 { font-size:clamp(34px, 9vmin, 120px); max-width:14ch; }
+  .textonly p { font-size:clamp(20px, 4vmin, 56px); }
+  .brand { position:fixed; top:max(3vmin, env(safe-area-inset-top)); left:4vmin; z-index:5;
+    font-weight:700; font-size:clamp(14px, 2.2vmin, 26px); letter-spacing:.02em;
+    padding:.6em 1em; border-radius:999px; background:var(--accent); color:#fff; }
+  .clock { position:fixed; top:max(3vmin, env(safe-area-inset-top)); right:4vmin; z-index:5;
+    font-size:clamp(16px, 3vmin, 34px); font-weight:600; text-shadow:0 1px 8px rgba(0,0,0,.6); }
+  .bar { position:fixed; left:0; bottom:0; height:.8vmin; background:var(--accent); width:0; z-index:5; }
+  @media (prefers-reduced-motion: reduce) { .slide { transition:none; } }
+</style>
+</head>
+<body>
+<div class="brand" id="brand"></div>
+<div class="clock" id="clock"></div>
+<div id="stage"></div>
+<div class="bar" id="bar"></div>
+<script>
+(function () {
+  // Defaults. Optional schedule.json can override brand, seconds and add extra slides.
+  var data = { brand: { name: "Iduh Integrated Services", color: "#0f7b6c" }, seconds: 8, showClock: true };
+  var IMG = "images";
+  var slides = [], idx = -1, timer = null, loadedDay = "", loadedAt = 0;
+  var stage = document.getElementById("stage");
+
+  function today() {
+    var d = new Date(), m = ("0" + (d.getMonth() + 1)).slice(-2), day = ("0" + d.getDate()).slice(-2);
+    return d.getFullYear() + "-" + m + "-" + day;
+  }
+  function repo() {
+    var h = location.hostname, m = h.match(/^(.+)\.github\.io$/);
+    if (!m) return null;
+    var seg = location.pathname.split("/").filter(Boolean)[0];
+    return { owner: m[1], name: (seg && seg.indexOf(".") < 0) ? seg : h };
+  }
+  function api(path) {
+    var r = repo();
+    if (!r) return Promise.reject(new Error("not on github pages"));
+    return fetch("https://api.github.com/repos/" + r.owner + "/" + r.name + "/contents/" + path)
+      .then(function (res) { if (!res.ok) throw new Error(res.status); return res.json(); });
+  }
+  function isImg(n) { return /\.(jpe?g|png|webp|gif)$/i.test(n); }
+  function inRange(name, day) {
+    if (name === day) return true;
+    var m = name.match(/^(\d{4}-\d{2}-\d{2})_to_(\d{4}-\d{2}-\d{2})$/);
+    return !!m && day >= m[1] && day <= m[2];
+  }
+
+  // Reads one folder: its images (alphabetical) and an optional message.txt
+  function readFolder(name) {
+    return api(IMG + "/" + encodeURIComponent(name)).then(function (items) {
+      var files = items.filter(function (i) { return i.type === "file"; });
+      var imgs = files.filter(function (f) { return isImg(f.name); })
+        .sort(function (a, b) { return a.name.localeCompare(b.name, undefined, { numeric: true }); });
+      var msgFile = files.filter(function (f) { return f.name.toLowerCase() === "message.txt"; })[0];
+      var msgP = msgFile
+        ? fetch(IMG + "/" + encodeURIComponent(name) + "/" + encodeURIComponent(msgFile.name) + "?t=" + Date.now())
+            .then(function (r) { return r.ok ? r.text() : ""; }).catch(function () { return ""; })
+        : Promise.resolve("");
+      return msgP.then(function (txt) {
+        var out = [];
+        var lines = txt.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+        if (lines.length) out.push({ headline: lines[0], text: lines.slice(1).join(" ") });
+        imgs.forEach(function (f) { out.push({ image: IMG + "/" + encodeURIComponent(name) + "/" + encodeURIComponent(f.name) }); });
+        return out;
+      });
+    });
+  }
+
+  function fromApi(day) {
+    return api("").then(function (root) {
+      var f = root.filter(function (i) { return i.type === "dir" && i.name.toLowerCase() === "images"; })[0];
+      if (f) IMG = f.name;
+      return api(IMG);
+    }).then(function (items) {
+      var dirs = items.filter(function (i) { return i.type === "dir"; }).map(function (i) { return i.name; });
+      var match = dirs.filter(function (n) { return inRange(n, day); });
+      if (!match.length && dirs.indexOf("default") > -1) match = ["default"];
+      return Promise.all(match.map(readFolder)).then(function (lists) { return [].concat.apply([], lists); });
+    });
+  }
+
+
+  function fromManifest(day) {
+    return fetch("manifest.json?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("no manifest"); return r.json(); })
+      .then(function (m) {
+        IMG = m.root || IMG;
+        var names = Object.keys(m.folders || {});
+        var match = names.filter(function (n) { return inRange(n, day); });
+        if (!match.length) match = names.filter(function (n) { return n.toLowerCase() === "default"; });
+        return Promise.all(match.map(function (name) {
+          var f = m.folders[name], base = IMG + "/" + encodeURIComponent(name) + "/";
+          var msgP = f.message
+            ? fetch(base + encodeURIComponent(f.message) + "?t=" + Date.now())
+                .then(function (r) { return r.ok ? r.text() : ""; }).catch(function () { return ""; })
+            : Promise.resolve("");
+          return msgP.then(function (txt) {
+            var out = [];
+            var lines = txt.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+            if (lines.length) out.push({ headline: lines[0], text: lines.slice(1).join(" ") });
+            (f.images || []).forEach(function (n) { out.push({ image: base + encodeURIComponent(n) }); });
+            return out;
+          });
+        })).then(function (lists) { return [].concat.apply([], lists); });
+      });
+  }
+  function fromFolders(day) { return fromManifest(day).catch(function () { return fromApi(day); }); }
+
+  function fromSchedule(cfg, day) {
+    var found = [];
+    if (cfg.days && cfg.days[day]) found = found.concat(cfg.days[day]);
+    (cfg.ranges || []).forEach(function (r) { if (day >= r.from && day <= r.to) found = found.concat(r.slides || []); });
+    return found;
+  }
+
+  function build(list) {
+    stage.innerHTML = "";
+    return list.map(function (s) {
+      var el = document.createElement("section");
+      el.className = "slide" + (s.image ? "" : " textonly");
+      if (s.image) {
+        var bg = new Image(), fg = new Image();
+        bg.className = "bg"; fg.className = "fg"; bg.alt = ""; fg.alt = s.headline || "Promo";
+        fg.onerror = function () { bg.remove(); fg.remove(); el.classList.add("textonly"); };
+        bg.src = fg.src = s.image;
+        el.appendChild(bg); el.appendChild(fg);
+      }
+      if (s.headline || s.text) {
+        var cap = document.createElement("div"); cap.className = "caption";
+        if (s.headline) { var h = document.createElement("h1"); h.textContent = s.headline; cap.appendChild(h); }
+        if (s.text) { var p = document.createElement("p"); p.textContent = s.text; cap.appendChild(p); }
+        el.appendChild(cap);
+      }
+      stage.appendChild(el);
+      return { el: el, seconds: s.seconds };
+    });
+  }
+
+  function show(i) {
+    if (!slides.length) return;
+    if (idx >= 0 && slides[idx]) slides[idx].el.classList.remove("on");
+    idx = i % slides.length;
+    var cur = slides[idx];
+    cur.el.classList.add("on");
+    var secs = cur.seconds || data.seconds || 8;
+    var bar = document.getElementById("bar");
+    bar.style.transition = "none"; bar.style.width = "0";
+    void bar.offsetWidth;
+    bar.style.transition = "width " + secs + "s linear"; bar.style.width = "100%";
+    clearTimeout(timer);
+    timer = setTimeout(next, secs * 1000);
+  }
+
+  function next() {
+    if (idx >= slides.length - 1) {
+      if (loadedDay !== today() || Date.now() - loadedAt > 3 * 3600 * 1000) { load(); return; }
+      show(0); return;
+    }
+    show(idx + 1);
+  }
+
+  function applyBrand() {
+    document.getElementById("brand").textContent = (data.brand && data.brand.name) || "";
+    if (data.brand && data.brand.color) document.documentElement.style.setProperty("--accent", data.brand.color);
+    document.getElementById("clock").style.display = data.showClock === false ? "none" : "";
+  }
+
+  function apply(list, day) {
+    applyBrand();
+    loadedDay = day; loadedAt = Date.now();
+    slides = build(list);
+    idx = -1;
+    if (slides.length) show(0);
+  }
+
+  function load() {
+    var day = today();
+    fetch("schedule.json?t=" + Date.now(), { cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+      .then(function (cfg) {
+        cfg = cfg || {};
+        if (cfg.brand) data.brand = cfg.brand;
+        if (cfg.seconds) data.seconds = cfg.seconds;
+        if (cfg.showClock === false) data.showClock = false;
+        return fromFolders(day).catch(function () { return null; }).then(function (folderSlides) {
+          var list = fromSchedule(cfg, day).concat(folderSlides || []);
+          if (folderSlides === null && !list.length) throw new Error("no folder data");
+          if (!list.length) list = cfg.default || [{ headline: "Welcome to " + data.brand.name }];
+          try { localStorage.setItem("promo-last", JSON.stringify(list)); } catch (e) {}
+          apply(list, day);
+        });
+      })
+      .catch(function () {
+        // Offline or limit reached: show the last good set, never a blank screen
+        var cached = null;
+        try { cached = JSON.parse(localStorage.getItem("promo-last")); } catch (e) {}
+        apply(cached && cached.length ? cached : [{ headline: "Welcome to " + data.brand.name }], day);
+        loadedAt = Date.now() - 2.5 * 3600 * 1000; // retry in about 30 minutes
+      });
+  }
+
+  function tick() {
+    var d = new Date();
+    document.getElementById("clock").textContent =
+      d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + "  " +
+      d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  tick(); setInterval(tick, 20000);
+  applyBrand();
+  load();
+})();
+</script>
+</body>
+</html>
